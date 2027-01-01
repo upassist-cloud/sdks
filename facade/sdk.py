@@ -1063,11 +1063,136 @@ class _RetryTransport:
 # ---------------------------------------------------------------------------
 
 
+class MeResource(_SyncResource):
+    """Inspect the authenticated user profile (Personal API Key or OAuth token)."""
+
+    def get(self) -> Any:
+        return self._call("me_get_me")
+
+
+class AsyncMeResource(_AsyncResource):
+    async def get(self) -> Any:
+        return await self._call("me_get_me")
+
+
+class ProjectsResource(_SyncResource):
+    """List, create, and update projects accessible to a Personal API Key or OAuth token."""
+
+    def list(self) -> Any:
+        return self._call("projects_list_projects")
+
+    def create(self, *, name: str, **kwargs: Any) -> Any:
+        return self._call("projects_create_project", body={"name": name, **kwargs})
+
+    def update(self, project_id: str | UUID, **kwargs: Any) -> Any:
+        return self._call("projects_update_project", project_id=str(project_id), body=kwargs)
+
+
+class AsyncProjectsResource(_AsyncResource):
+    async def list(self) -> Any:
+        return await self._call("projects_list_projects")
+
+    async def create(self, *, name: str, **kwargs: Any) -> Any:
+        return await self._call("projects_create_project", body={"name": name, **kwargs})
+
+    async def update(self, project_id: str | UUID, **kwargs: Any) -> Any:
+        return await self._call("projects_update_project", project_id=str(project_id), body=kwargs)
+
+
+class PersonalAPIKeysResource(_SyncResource):
+    """Manage personal API keys belonging to the authenticated user."""
+
+    def list(self, **params: Any) -> Any:
+        return self._call("personal_api_key_list_personal_api_keys", **params)
+
+    def get(self, api_key_id: str | UUID) -> Any:
+        return self._call("personal_api_key_get", api_key_id=str(api_key_id))
+
+    def create(
+        self,
+        *,
+        name: str,
+        scopes: list[str],
+        all_projects: bool = True,
+        project_ids: list[str | UUID] | None = None,
+        expires_at: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {
+            "name": name,
+            "scopes": scopes,
+            "all_projects": all_projects,
+            "project_ids": [str(pid) for pid in (project_ids or [])],
+        }
+        if expires_at is not None:
+            body["expires_at"] = expires_at
+        return self._call("personal_api_key_create", body=body)
+
+    def update(self, api_key_id: str | UUID, **kwargs: Any) -> Any:
+        return self._call("personal_api_key_update", api_key_id=str(api_key_id), body=kwargs)
+
+    def delete(self, api_key_id: str | UUID) -> Any:
+        return self._call("personal_api_key_delete", api_key_id=str(api_key_id))
+
+
+class AsyncPersonalAPIKeysResource(_AsyncResource):
+    async def list(self, **params: Any) -> Any:
+        return await self._call("personal_api_key_list_personal_api_keys", **params)
+
+    async def get(self, api_key_id: str | UUID) -> Any:
+        return await self._call("personal_api_key_get", api_key_id=str(api_key_id))
+
+    async def create(
+        self,
+        *,
+        name: str,
+        scopes: list[str],
+        all_projects: bool = True,
+        project_ids: list[str | UUID] | None = None,
+        expires_at: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {
+            "name": name,
+            "scopes": scopes,
+            "all_projects": all_projects,
+            "project_ids": [str(pid) for pid in (project_ids or [])],
+        }
+        if expires_at is not None:
+            body["expires_at"] = expires_at
+        return await self._call("personal_api_key_create", body=body)
+
+    async def update(self, api_key_id: str | UUID, **kwargs: Any) -> Any:
+        return await self._call("personal_api_key_update", api_key_id=str(api_key_id), body=kwargs)
+
+    async def delete(self, api_key_id: str | UUID) -> Any:
+        return await self._call("personal_api_key_delete", api_key_id=str(api_key_id))
+
+
+class BillingResource(_SyncResource):
+    """Read-only billing balance and project subscriptions."""
+
+    def get_balance(self) -> Any:
+        return self._call("billing_get_balance")
+
+    def list_subscriptions(self) -> Any:
+        return self._call("billing_list_subscriptions")
+
+
+class AsyncBillingResource(_AsyncResource):
+    async def get_balance(self) -> Any:
+        return await self._call("billing_get_balance")
+
+    async def list_subscriptions(self) -> Any:
+        return await self._call("billing_list_subscriptions")
+
+
 class Upassist:
     """Official synchronous client for the Upassist Monitoring & Observability Platform.
 
     Args:
-        api_key: Project API Key (defaults to UPASSIST_API_KEY environment variable).
+        api_key: Project API Key (ua_proj_*), Personal API Key (ua_pat_*), or OAuth access token
+            (defaults to UPASSIST_API_KEY environment variable).
+        project_id: Optional target project UUID sent in X-Project-Id for personal/OAuth tokens
+            (defaults to UPASSIST_PROJECT_ID environment variable).
         base_url: Management API URL (defaults to https://api.upassist.cloud).
         timeout: Request timeout in seconds (default: 30.0).
         retries: Number of automatic retries on transient connection errors (default: 3).
@@ -1078,6 +1203,7 @@ class Upassist:
         self,
         api_key: str | None = None,
         *,
+        project_id: str | UUID | None = None,
         base_url: str = MANAGEMENT_URL,
         timeout: float = 30.0,
         retries: int = 3,
@@ -1086,14 +1212,21 @@ class Upassist:
         key = api_key or os.environ.get("UPASSIST_API_KEY")
         if not key:
             raise ValueError(
-                "Upassist API key is required. Pass api_key='up_live_...' or set the UPASSIST_API_KEY env variable."
+                "Upassist API key is required. Pass api_key='ua_proj_...' / 'ua_pat_...' or set the UPASSIST_API_KEY env variable."
             )
         self.api_key = key
+        resolved_project_id = project_id or os.environ.get("UPASSIST_PROJECT_ID")
+        self.project_id: str | None = str(resolved_project_id) if resolved_project_id else None
         self.base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._retries = retries
+        self._verify_ssl = verify_ssl
 
+        headers = {"X-Project-Id": self.project_id} if self.project_id else {}
         self._http = AuthenticatedClient(
             base_url=self.base_url,
             token=self.api_key,
+            headers=headers,
             timeout=httpx.Timeout(timeout),
             verify_ssl=verify_ssl,
         )
@@ -1102,6 +1235,10 @@ class Upassist:
             self._http._client = retry.install(self._http.get_httpx_client(), verify=verify_ssl)
 
         # Resource Facades
+        self.me = MeResource(self)
+        self.projects = ProjectsResource(self)
+        self.personal_api_keys = PersonalAPIKeysResource(self)
+        self.billing = BillingResource(self)
         self.monitors = MonitorsResource(self)
         self.heartbeats = HeartbeatsResource(self)
         self.incidents = IncidentsResource(self)
@@ -1120,6 +1257,17 @@ class Upassist:
         self.logs = LogsResource(self)
         self.metrics = MetricsResource(self)
 
+    def with_project(self, project_id: str | UUID) -> "Upassist":
+        """Return a new client targeting a specific project via X-Project-Id."""
+        return Upassist(
+            self.api_key,
+            project_id=project_id,
+            base_url=self.base_url,
+            timeout=self._timeout,
+            retries=self._retries,
+            verify_ssl=self._verify_ssl,
+        )
+
     def __enter__(self) -> Self:
         self._http.__enter__()
         return self
@@ -1132,7 +1280,10 @@ class AsyncUpassist:
     """Official asynchronous (asyncio) client for the Upassist Monitoring & Observability Platform.
 
     Args:
-        api_key: Project API Key (defaults to UPASSIST_API_KEY environment variable).
+        api_key: Project API Key (ua_proj_*), Personal API Key (ua_pat_*), or OAuth access token
+            (defaults to UPASSIST_API_KEY environment variable).
+        project_id: Optional target project UUID sent in X-Project-Id for personal/OAuth tokens
+            (defaults to UPASSIST_PROJECT_ID environment variable).
         base_url: Management API URL (defaults to https://api.upassist.cloud).
         timeout: Request timeout in seconds (default: 30.0).
         retries: Number of automatic retries on transient connection errors (default: 3).
@@ -1143,6 +1294,7 @@ class AsyncUpassist:
         self,
         api_key: str | None = None,
         *,
+        project_id: str | UUID | None = None,
         base_url: str = MANAGEMENT_URL,
         timeout: float = 30.0,
         retries: int = 3,
@@ -1151,14 +1303,21 @@ class AsyncUpassist:
         key = api_key or os.environ.get("UPASSIST_API_KEY")
         if not key:
             raise ValueError(
-                "Upassist API key is required. Pass api_key='up_live_...' or set the UPASSIST_API_KEY env variable."
+                "Upassist API key is required. Pass api_key='ua_proj_...' / 'ua_pat_...' or set the UPASSIST_API_KEY env variable."
             )
         self.api_key = key
+        resolved_project_id = project_id or os.environ.get("UPASSIST_PROJECT_ID")
+        self.project_id: str | None = str(resolved_project_id) if resolved_project_id else None
         self.base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._retries = retries
+        self._verify_ssl = verify_ssl
 
+        headers = {"X-Project-Id": self.project_id} if self.project_id else {}
         self._http = AuthenticatedClient(
             base_url=self.base_url,
             token=self.api_key,
+            headers=headers,
             timeout=httpx.Timeout(timeout),
             verify_ssl=verify_ssl,
         )
@@ -1168,6 +1327,10 @@ class AsyncUpassist:
             self._http._async_client = retry.install_async(self._http.get_async_httpx_client(), verify=verify_ssl)
 
         # Asynchronous Resource Facades
+        self.me = AsyncMeResource(self)
+        self.projects = AsyncProjectsResource(self)
+        self.personal_api_keys = AsyncPersonalAPIKeysResource(self)
+        self.billing = AsyncBillingResource(self)
         self.monitors = AsyncMonitorsResource(self)
         self.heartbeats = AsyncHeartbeatsResource(self)
         self.incidents = AsyncIncidentsResource(self)
@@ -1185,6 +1348,17 @@ class AsyncUpassist:
         self.tags = AsyncTagsResource(self)
         self.logs = AsyncLogsResource(self)
         self.metrics = AsyncMetricsResource(self)
+
+    def with_project(self, project_id: str | UUID) -> "AsyncUpassist":
+        """Return a new async client targeting a specific project via X-Project-Id."""
+        return AsyncUpassist(
+            self.api_key,
+            project_id=project_id,
+            base_url=self.base_url,
+            timeout=self._timeout,
+            retries=self._retries,
+            verify_ssl=self._verify_ssl,
+        )
 
     async def __aenter__(self) -> Self:
         await self._http.__aenter__()
